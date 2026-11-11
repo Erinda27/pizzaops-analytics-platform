@@ -1,58 +1,69 @@
-# Architecture Deep Dive
+# Architecture Notes
 
-## Why ELT, not ETL?
+Design decisions worth explaining — not what the pipeline does, but why it's built the way it is.
 
-The pipeline follows the ELT pattern: **Extract → Load → Transform** (all transformations happen inside Snowflake, not before loading).
+---
 
-**Reason:** keeping an untouched `RAW` layer means every transformation is replayable. If a bug is found in a staging model at 10:00 AM, the fix can be deployed and dbt can rebuild staging and marts from raw — without re-extracting data from the source system. This is not possible in a traditional ETL pipeline where data is transformed before it enters the warehouse.
+## Why ELT and why raw is read-only
 
-## Layer design decisions
+The raw layer is a source-faithful copy of every file that enters the warehouse. Nothing in raw is ever transformed, joined, or cleaned. This is the whole point of ELT over ETL, and the detail that matters most in practice: when a transformation bug surfaces in production, you rebuild staging and marts in-place without touching the source system again. That replay capability only exists if raw is genuinely untouched.
 
-### RAW: never transform here
+The temptation is to cast `order_date` from VARCHAR to DATE right in the COPY INTO statement. It's faster to set up. But the first time `TRY_TO_DATE` returns NULL for a row that slipped through QA — and it will — you want that row sitting in raw so you can inspect it, fix the cast logic, and replay. If you've already transformed raw, that row is gone.
 
-Raw tables mirror the source files column-for-column, with one addition: `_loaded_at TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP()`. This timestamp enables data freshness checks without modifying the source shape.
+---
 
-Transformation in raw (e.g., casting order_date from VARCHAR to DATE) is tempting but wrong: if the cast fails, the row is silently dropped. In raw, failures should be explicit — that's why staging uses `TRY_TO_DATE` and filters out NULL results.
+## Staging: views, not tables
 
-### STAGING: views, not tables
+Staging models are dbt `views`. The standard argument against this is performance — views recompute every time you query them. That argument is correct at scale and irrelevant here. For a 48,000-row dataset, the view overhead is unmeasurable.
 
-Staging models are dbt `views` rather than tables. This means:
-- Zero storage cost (views cost nothing to store)
-- Always reflects the current raw data when queried
-- Fast to rebuild if the underlying raw table changes shape
+The right time to switch staging models to incremental tables is when Query Profile shows that re-running the staging view logic is consuming a material fraction of a downstream query's execution time. Not before.
 
-The trade-off: every query on a mart that traces back to staging re-runs the staging view logic. For a 48,000-row dataset this is negligible. At 500 million rows, staging models would become incremental tables.
+---
 
-### MARTS: physical tables + one Dynamic Table
+## Streams + Tasks vs Dynamic Tables — why I used both
 
-Fact and dimension tables are materialised as physical tables (`TABLE`) for query performance. Analysts and BI tools should never wait for a view chain to execute.
+Both are Snowflake-native incremental processing. I used them for different things deliberately.
 
-`fct_daily_sales_snapshot` is a **Dynamic Table** — a Snowflake-native materialised view that automatically refreshes when upstream data changes, with a configurable lag. Using a Dynamic Table here instead of a dbt-scheduled job avoids a separate orchestration dependency for a simple aggregation.
+**Stream + Task on `raw_order_details`:** I needed to control the merge logic — specifically, the parsing of the `pizza_id` composite string into `pizza_type_id` and `pizza_size`, and the `quantity > 0` data quality filter. That logic belongs in SQL I write and own. A Task with a hand-written MERGE gives me that control.
 
-## Incremental loading strategy
+**Dynamic Table for `fct_daily_sales_snapshot`:** this is a straight `GROUP BY` with no special-case logic. There's nothing to control. Declaring the query and setting `target_lag = 1 hour` is less infrastructure than scheduling a dbt job, and Snowflake handles the refresh and dependency tracking automatically. When a model is just an aggregation, a Dynamic Table is the right tool.
 
-| Object | Strategy | Idempotency mechanism |
-|--------|----------|-----------------------|
-| Raw tables | `COPY INTO` | Snowflake load history — same file never loaded twice |
-| Staging (order_details) | Stream + Task (every 10 min) | `MERGE` on `order_details_id` — re-processing the same rows is safe |
-| Marts | dbt full refresh (daily via CI) | Tables are truncated and rebuilt — small dataset makes this viable |
-| `fct_daily_sales_snapshot` | Snowflake Dynamic Table | Snowflake manages refresh; `target_lag = 1 hour` |
-| `dim_customer` history | dbt snapshot (`check` strategy) | dbt compares `check_cols`; unchanged rows are not re-inserted |
+The mistake I see teams make is picking one or the other as a standard and applying it everywhere. They solve different problems.
 
-## Surrogate key generation
+---
 
-All dimension primary keys and fact foreign keys are **surrogate keys** generated by `dbt_utils.generate_surrogate_key`. This is a deterministic hash of the natural key columns (e.g., `pizza_type_id + pizza_size`), which means:
+## Surrogate key strategy
 
-- The same input always produces the same key → joins are stable across rebuilds
-- No dependency on Snowflake sequences (which are not reproducible)
-- Hash collisions are mathematically possible but practically negligible at this scale
+All dimension keys are deterministic hash keys from `dbt_utils.generate_surrogate_key`. The same natural key always produces the same surrogate key, which means dimension keys are stable across full refreshes — a dbt `dbt build --full-refresh` doesn't invalidate existing fact table foreign keys.
 
-## SCD Type 2 — customer dimension history
+The alternative — Snowflake sequences — produces keys that increment across runs. If you drop and recreate `dim_product`, product_key 47 in the old table is not the same pizza as product_key 47 in the new table. Any fact rows that haven't been refreshed yet now have broken foreign keys. Hash keys don't have this problem.
 
-`dim_customer` holds the current state of each loyalty customer. Historical attribute changes (e.g., a customer updating their email) are tracked in `dim_customer_snapshot`, built by dbt's snapshot mechanism using the `check` strategy on `customer_email`, `customer_first_name`, `customer_last_name`, and `signup_store_id`.
+---
 
-dbt adds two columns automatically:
-- `dbt_valid_from` — when this version of the row became active
-- `dbt_valid_to` — when it was superseded (NULL = currently active)
+## SCD Type 2 — when it matters and when it doesn't
 
-Downstream queries that need point-in-time accuracy (e.g., "what was the customer's email on the date of this order?") join to the snapshot table using `dbt_valid_from <= order_date < dbt_valid_to`.
+The SCD2 snapshot on `dim_customer` tracks changes to customer attributes over time. In practice this matters when you need to answer questions like "what was this customer's email address on the date they placed this order?" — not just "what is their email address now?"
+
+For a loyalty programme analysis, that distinction is real. A customer who updated their email after a campaign went out shows up differently in point-in-time analysis than a current-state lookup would suggest.
+
+The snapshot uses dbt's `check` strategy on a defined list of columns. Any change to those columns creates a new record and closes the old one with a `dbt_valid_to` timestamp. `dbt_valid_to IS NULL` selects the current active record.
+
+---
+
+## Cluster key decision
+
+`fct_order_lines` has `cluster_by = ['order_date']` in the dbt config. I want to be direct about this: on a 48,000-row fact table, clustering adds Snowflake credits for reclustering with zero query performance benefit. At this scale, Snowflake's micro-partition pruning already handles date-range queries efficiently without it.
+
+I've left it in because it's the correct configuration decision for a production fact table at meaningful scale — the kind of table that gets tens of millions of rows appended per day. The right habit is to put the cluster key in from the start rather than retrofit it later when recluster costs are higher. But in an interview I'd expect to be asked about this, and the honest answer is: "it's correct at scale; on this dataset it costs slightly more than it saves."
+
+---
+
+## CI schema isolation
+
+Every CI run builds into `STAGING_CI_<github_run_id>` — an ephemeral schema that's dropped at the end of the run regardless of success or failure. This means:
+
+- CI never touches production marts
+- Parallel CI runs don't interfere with each other
+- Failed runs don't leave half-built tables that confuse the next run
+
+The cleanup step runs in the `always:` block so it fires even when the build fails. Without `always:`, a failed build leaves the CI schema alive indefinitely and you eventually hit Snowflake's object limits or notice an unexpected credit charge.

@@ -1,149 +1,144 @@
-# Governance Model — PizzaOps Analytics Platform
+# Governance Model
 
-This document details the data governance controls implemented in the PizzaOps Analytics Platform. It is intended to demonstrate how a production Snowflake platform protects sensitive data while enabling analysts to work efficiently.
+The controls here are implemented on synthetic data, but wired up exactly as they'd be in a production platform. Governance retrofitted after analysts already have access is governance that probably has gaps. The habit of building it in from the start is what this demonstrates.
 
 ---
 
-## 1. RBAC — Role-Based Access Control
+## RBAC — Two-layer pattern
 
-### Design principle: two-layer pattern
+I always use two layers. It feels like overhead until you're onboarding ten new analysts at once.
 
-Snowflake best practice uses two distinct role layers:
+**Access roles (`AR_*`)** hold the actual database privileges — SELECT on MARTS, INSERT on RAW, that sort of thing. They never get assigned to a human.
 
-| Layer | Purpose | Example |
-|-------|---------|---------|
-| **Access roles** (`AR_*`) | Hold database object privileges (SELECT, INSERT, etc.) | `AR_PIZZAOPS_ANALYST_READ` |
-| **Functional roles** (`FR_*`) | Granted to users; composed from access roles | `FR_PIZZAOPS_FINANCE_ANALYST` |
-
-This separates *what objects a role can touch* from *who gets that role*. Adding a new user never requires changing object grants.
-
-### Role hierarchy
+**Functional roles (`FR_*`)** are what users receive. They inherit their privileges from one or more access roles. Want to give someone finance-analyst access? One GRANT. Want to revoke it? One REVOKE. The underlying object permissions don't change.
 
 ```
 ACCOUNTADMIN
 └── SYSADMIN
-    ├── FR_PIZZAOPS_LOADER            ← data loading service account
-    │   └── AR_PIZZAOPS_RAW_LOADER    → USAGE on LOAD_WH + INSERT on RAW schema
+    ├── FR_PIZZAOPS_LOADER
+    │   └── AR_PIZZAOPS_RAW_LOADER       USAGE on LOAD_WH + INSERT on RAW
     │
-    ├── FR_PIZZAOPS_TRANSFORMER       ← dbt / CI service account
-    │   └── AR_PIZZAOPS_TRANSFORMER   → SELECT on RAW, full DDL on STAGING/INTERMEDIATE/MARTS
+    ├── FR_PIZZAOPS_TRANSFORMER
+    │   └── AR_PIZZAOPS_TRANSFORMER      SELECT on RAW, full DDL on STAGING/INTERMEDIATE/MARTS
     │
-    ├── FR_PIZZAOPS_ANALYST           ← data analyst
-    │   └── AR_PIZZAOPS_ANALYST_READ  → SELECT on MARTS (masked email, no raw access)
+    ├── FR_PIZZAOPS_ANALYST
+    │   └── AR_PIZZAOPS_ANALYST_READ     SELECT on MARTS (masked email)
     │
-    └── FR_PIZZAOPS_FINANCE_ANALYST   ← finance analyst (elevated access)
-        ├── AR_PIZZAOPS_ANALYST_READ  → same as above
-        └── AR_PIZZAOPS_FINANCE_READ  → SELECT on MARTS including unmasked customer email
+    └── FR_PIZZAOPS_FINANCE_ANALYST
+        ├── AR_PIZZAOPS_ANALYST_READ
+        └── AR_PIZZAOPS_FINANCE_READ     SELECT on MARTS (unmasked email)
 ```
 
-### What each role can and cannot do
+The loader and transformer roles are for service accounts — a CI runner, a Python script. No human logs in as `SYSADMIN` for day-to-day work. That's not a minor point: `SYSADMIN` can drop tables. Analysts should not be one typo away from that.
 
-| Role | Can see | Cannot see |
-|------|---------|-----------|
-| `FR_PIZZAOPS_LOADER` | RAW schema tables (write-only via COPY INTO) | STAGING, INTERMEDIATE, MARTS |
-| `FR_PIZZAOPS_TRANSFORMER` | All schemas (read RAW; write STAGING/INTERMEDIATE/MARTS) | Nothing — but has no warehouse for ad-hoc queries |
-| `FR_PIZZAOPS_ANALYST` | MARTS only; customer email is masked | RAW, STAGING, INTERMEDIATE; real customer email |
-| `FR_PIZZAOPS_FINANCE_ANALYST` | MARTS only; customer email is unmasked | RAW, STAGING, INTERMEDIATE |
+**Future grants** are set on every schema so new tables are automatically covered without a manual GRANT after each dbt model is added. This is the thing that bites teams who skip it — a new model lands in MARTS, and analysts can't see it until someone remembers to run a GRANT.
 
 ---
 
-## 2. Dynamic Data Masking
+## Dynamic data masking — customer email
 
-### Policy: `MP_MASK_CUSTOMER_EMAIL`
+Policy: `MP_MASK_CUSTOMER_EMAIL` on `PIZZAOPS_DB.MARTS.DIM_CUSTOMER.customer_email`.
 
-Applied to `PIZZAOPS_DB.MARTS.DIM_CUSTOMER.customer_email`.
+```
+FR_PIZZAOPS_FINANCE_ANALYST  →  alice.smith@example.com        (real value)
+SYSADMIN                     →  alice.smith@example.com        (real value)
+everything else              →  ****@example.com               (domain preserved)
+```
 
-**Logic:**
+I preserve the domain rather than replacing the whole thing with `XXXX` because it's genuinely useful — analysts can filter on `@example.com` to separate test accounts from real signups without seeing individual identities. Full masking is blunter than it needs to be.
 
-| Role querying | What they see |
-|---------------|--------------|
-| `FR_PIZZAOPS_FINANCE_ANALYST` | `alice.smith@example.com` (real value) |
-| `SYSADMIN` | `alice.smith@example.com` (real value) |
-| All other roles | `****@example.com` (domain preserved, local part masked) |
+Apply after first `dbt build`:
 
-**Why domain-preserving masking?** Analysts can still filter by email domain (useful for identifying test accounts at `@example.com`) without exposing individual identities. This is a common production pattern.
-
-**Script location:** `sql/setup/07_governance_policies.sql`
-
-**Apply after first dbt run:**
 ```sql
 ALTER TABLE PIZZAOPS_DB.MARTS.DIM_CUSTOMER
     MODIFY COLUMN customer_email
     SET MASKING POLICY PIZZAOPS_DB.MARTS.MP_MASK_CUSTOMER_EMAIL;
-```
 
-Also apply to the SCD2 snapshot table:
-```sql
+-- Apply to the SCD2 snapshot too — same column, same exposure risk
 ALTER TABLE PIZZAOPS_DB.MARTS.DIM_CUSTOMER_SNAPSHOT
     MODIFY COLUMN customer_email
     SET MASKING POLICY PIZZAOPS_DB.MARTS.MP_MASK_CUSTOMER_EMAIL;
 ```
 
+Verify it's working:
+
+```sql
+USE ROLE FR_PIZZAOPS_ANALYST;
+SELECT customer_email FROM PIZZAOPS_DB.MARTS.DIM_CUSTOMER LIMIT 5;
+-- Should see ****@example.com
+
+USE ROLE FR_PIZZAOPS_FINANCE_ANALYST;
+SELECT customer_email FROM PIZZAOPS_DB.MARTS.DIM_CUSTOMER LIMIT 5;
+-- Should see the real (synthetic) value
+```
+
 ---
 
-## 3. Row Access Policy
+## Row access policy — store data by region
 
-### Policy: `RAP_DIM_STORE_BY_REGION`
+Policy: `RAP_DIM_STORE_BY_REGION` on `PIZZAOPS_DB.MARTS.DIM_STORE.store_region`.
 
-Applied to `PIZZAOPS_DB.MARTS.DIM_STORE.store_region`.
+The access control map is a table (`RAP_STORE_REGION_MAP`) rather than hard-coded role names in the policy logic. That's intentional: adding a new regional role means inserting one row into the mapping table, not editing and redeploying a policy.
 
-**Logic:** a lookup table `RAP_STORE_REGION_MAP` maps role names to the regions they may see. If a role is not in the map, it sees zero rows.
+```sql
+-- Adding a new regional role takes seconds, not a schema change:
+INSERT INTO PIZZAOPS_DB.MARTS.RAP_STORE_REGION_MAP (role_name, region)
+VALUES ('FR_PIZZAOPS_NORTH_MANAGER', 'NORTH');
+```
 
-**Current mapping:**
+Apply after first `dbt build`:
 
-| Role | Regions visible |
-|------|----------------|
-| `FR_PIZZAOPS_ANALYST` | NORTH, SOUTH, EAST, WEST (all) |
-| `FR_PIZZAOPS_FINANCE_ANALYST` | NORTH, SOUTH, EAST, WEST (all) |
-| `SYSADMIN`, `ACCOUNTADMIN` | All (bypasses the policy) |
-| Any other role | No rows |
-
-**Apply after first dbt run:**
 ```sql
 ALTER TABLE PIZZAOPS_DB.MARTS.DIM_STORE
     ADD ROW ACCESS POLICY PIZZAOPS_DB.MARTS.RAP_DIM_STORE_BY_REGION ON (store_region);
 ```
 
-**Why this matters in production:** a chain with regional franchise owners should not allow one region to see another region's sales data. The policy enforces this at the database layer, independent of any BI tool or application-level filtering.
-
 ---
 
-## 4. Object Tags — PII Inventory
+## Object tags — PII inventory
 
-| Tag | Column | Table | Value |
-|-----|--------|-------|-------|
-| `TAG_PII` | `customer_email` | `DIM_CUSTOMER` | `'email'` |
-| `TAG_PII` | `customer_email` | `DIM_CUSTOMER_SNAPSHOT` | `'email'` |
-| `TAG_SENSITIVITY` | `customer_email` | `DIM_CUSTOMER` | `'restricted'` |
+| Column | Table | TAG_PII | TAG_SENSITIVITY |
+|--------|-------|---------|----------------|
+| `customer_email` | `DIM_CUSTOMER` | `'email'` | `'restricted'` |
+| `customer_email` | `DIM_CUSTOMER_SNAPSHOT` | `'email'` | `'restricted'` |
 
-**Why tags matter:** tags survive ALTER TABLE renames, can be queried via `SNOWFLAKE.ACCOUNT_USAGE.TAG_REFERENCES`, and can trigger automated governance scans (e.g., Collibra, Alation integrations). Adding a tag once means you never need to audit "did we mask all PII columns?" manually.
+Tags survive column renames and show up in `SNOWFLAKE.ACCOUNT_USAGE.TAG_REFERENCES`. When a data catalogue or governance tool (Collibra, Alation, Atlan) hooks into Snowflake, it picks these up automatically. You build the inventory once; you don't re-audit it manually every quarter.
 
-**Verify tag coverage:**
+Apply after first `dbt build`:
+
 ```sql
-SELECT *
+ALTER TABLE PIZZAOPS_DB.MARTS.DIM_CUSTOMER
+    MODIFY COLUMN customer_email
+    SET TAG PIZZAOPS_DB.MARTS.TAG_PII = 'email',
+            PIZZAOPS_DB.MARTS.TAG_SENSITIVITY = 'restricted';
+```
+
+Audit query:
+
+```sql
+SELECT object_name, column_name, tag_name, tag_value
 FROM   SNOWFLAKE.ACCOUNT_USAGE.TAG_REFERENCES
-WHERE  TAG_DATABASE = 'PIZZAOPS_DB'
-ORDER  BY OBJECT_NAME, COLUMN_NAME;
+WHERE  tag_database = 'PIZZAOPS_DB'
+ORDER  BY object_name, column_name;
 ```
 
 ---
 
-## 5. Audit and Monitoring
+## Resource monitor
 
-| What is monitored | How |
-|-------------------|-----|
-| Credit consumption | `SNOWFLAKE.ACCOUNT_USAGE.WAREHOUSE_METERING_HISTORY` + resource monitor alerts |
-| Task failures | `INFORMATION_SCHEMA.TASK_HISTORY()` — query or alert (see 06_streams_tasks.sql) |
-| Policy coverage | `SNOWFLAKE.ACCOUNT_USAGE.POLICY_REFERENCES` |
-| Data freshness | dbt source freshness checks in `_staging__sources.yml` |
-| dbt test failures | GitHub Actions CI — blocks PR merges |
+Set before loading any data, not after. The resource monitor is `RM_PIZZAOPS_TRIAL_GUARD`, applied to all three warehouses:
+
+| Threshold | Action |
+|-----------|--------|
+| 50% of monthly budget | Email notification |
+| 80% of monthly budget | Email notification |
+| 90% | Suspend all warehouses |
+| 100% | Hard suspend (SUSPEND_IMMEDIATE) |
+
+Snowflake charges for cloud services even when no warehouse is running. It's small — typically 10% of compute — but on a trial it can quietly drain credits if you're not watching. Check `WAREHOUSE_METERING_HISTORY` weekly, not at the end of the month.
 
 ---
 
-## 6. Data Privacy Statement
+## Data privacy
 
-> This project uses **only public data** (Maven Analytics pizza dataset) and **self-generated synthetic data** (Python Faker library). At no point does it use, access, reverse-engineer, or simulate any real company's data, customer records, or internal systems.
->
-> Synthetic customer emails use the `@example.com` domain reserved by RFC 2606 for documentation and testing — these are unambiguously not real people.
->
-> The governance controls documented here (masking, row access, RBAC, tagging) are implemented as they would be in a production system to demonstrate the engineering pattern. Their presence does not imply that sensitive data exists — it demonstrates that the engineer knows how to protect it when it does.
+This project uses the Maven Analytics "Pizza Place Sales" public dataset and synthetic data generated by Python's Faker library. Synthetic customer emails use `@example.com` (RFC 2606 reserved — not real people). No real company data, no real customer records, at any stage of the pipeline. That boundary is explicit in every model description, file header, and this document.

@@ -1,10 +1,12 @@
 -- =============================================================
--- PizzaOps Analytics Platform
--- Script 08: Resource Monitor and Cost Controls
--- Run as: ACCOUNTADMIN
+-- PizzaOps Analytics Platform — Script 08: Resource Monitor
+-- Run as ACCOUNTADMIN. Run this BEFORE anything else.
 -- =============================================================
--- Run this script FIRST — before loading any data — so you
--- cannot accidentally exhaust your free trial credits.
+-- Set CREDIT_QUOTA to your actual trial allowance. I use 90%
+-- as the hard suspend threshold rather than 100% because Snowflake
+-- charges for cloud services even when no warehouse is running —
+-- leaving a 10% buffer means the account never actually hits zero
+-- mid-session. The 50% and 80% email alerts give you time to react.
 -- =============================================================
 
 USE ROLE ACCOUNTADMIN;

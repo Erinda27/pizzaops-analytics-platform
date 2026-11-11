@@ -1,15 +1,24 @@
 -- =============================================================
--- PizzaOps Analytics Platform
--- Script 06: Streams and Tasks — near-real-time staging refresh
--- Run as: AR_PIZZAOPS_TRANSFORMER
+-- PizzaOps Analytics Platform — Script 06: Stream + Task
+-- Run as AR_PIZZAOPS_TRANSFORMER.
 -- =============================================================
--- How it works:
---   1. A STREAM on RAW_ORDER_DETAILS captures every INSERT/UPDATE/DELETE.
---   2. A TASK fires every 10 minutes and MERGEs new rows into STAGING.
---   3. MERGE (not INSERT) guarantees idempotency — retrying never duplicates.
--- Why not Snowpipe here: order_details arrives as a single annual CSV
--- during the demo. Streams + Tasks model a production pattern where
--- new order lines arrive continuously from a POS system.
+-- The stream captures changes on raw_order_details; the task fires
+-- every 10 minutes and MERGEs them into staging.
+--
+-- MERGE, not INSERT. This is the difference between a pipeline that
+-- survives a retry and one that creates duplicates at the worst moment.
+-- If the Task fails and Snowflake retries it, processing the same rows
+-- twice produces the same result — the MERGE key ensures that.
+--
+-- SYSTEM$STREAM_HAS_DATA guard in the WHEN clause means the warehouse
+-- only starts if there's actually something to process. Without this,
+-- you're billing for a warehouse waking up every 10 minutes to find
+-- an empty stream. It adds up.
+--
+-- The source data here is a one-off CSV load, not a live POS feed.
+-- The Stream + Task pattern is here because it's what a production
+-- restaurant pipeline would use — and demonstrating the pattern on
+-- real data is more useful than leaving it out.
 -- =============================================================
 
 USE ROLE AR_PIZZAOPS_TRANSFORMER;

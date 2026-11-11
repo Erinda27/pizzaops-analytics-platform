@@ -1,16 +1,15 @@
 -- =============================================================
--- PizzaOps Analytics Platform
--- Script 05: COPY INTO — load raw files into raw tables
--- Run as: AR_PIZZAOPS_RAW_LOADER
--- Prerequisites:
---   1. Run scripts/load_to_snowflake.py (or SnowSQL PUT commands) to
---      upload files to @STG_PIZZAOPS_LANDING first.
---   2. Run 04_raw_tables.sql to ensure tables exist.
+-- PizzaOps Analytics Platform — Script 05: COPY INTO
+-- Run as AR_PIZZAOPS_RAW_LOADER. Files must be PUT to stage first.
 -- =============================================================
--- Idempotency guarantee: Snowflake's load history tracks which files
--- have already been loaded. Re-running this script after a successful
--- load will NOT create duplicate rows.
--- ON_ERROR = ABORT_STATEMENT means: fail loudly, never silently drop rows.
+-- ON_ERROR = ABORT_STATEMENT is deliberate. The alternative (CONTINUE)
+-- silently skips bad rows and you discover the data quality problem
+-- three months later when a finance report doesn't reconcile.
+-- Fail loudly at load time; fix the file; reload.
+--
+-- PURGE = FALSE keeps files in the stage so the pipeline is replayable.
+-- Snowflake's load history prevents duplicates if you run this twice
+-- against the same files — idempotency is built in, not bolted on.
 -- =============================================================
 
 USE ROLE AR_PIZZAOPS_RAW_LOADER;

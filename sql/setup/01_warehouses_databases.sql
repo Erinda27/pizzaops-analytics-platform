@@ -1,32 +1,38 @@
 -- =============================================================
--- PizzaOps Analytics Platform
--- Script 01: Warehouses, Databases, Schemas
--- Run as: SYSADMIN (after ACCOUNTADMIN creates the resource monitor)
+-- PizzaOps Analytics Platform — Script 01: Warehouses, Databases, Schemas
+-- Run as SYSADMIN. Run 08_resource_monitor.sql as ACCOUNTADMIN first.
+-- =============================================================
+-- Three separate warehouses so I can monitor cost by function.
+-- If loading spikes credits, I know it's the loader, not analysts running
+-- expensive queries. All start suspended — Snowflake charges the moment
+-- a warehouse exists and runs a query, not when it's created.
+-- XSMALL is enough for this dataset. I'd only upsize if Query Profile
+-- showed consistently full execution nodes, not just because a query felt slow.
 -- =============================================================
 
 USE ROLE SYSADMIN;
 
 -- ── Warehouses ─────────────────────────────────────────────
 CREATE WAREHOUSE IF NOT EXISTS PIZZAOPS_LOAD_WH
-    WAREHOUSE_SIZE   = 'XSMALL'
-    AUTO_SUSPEND     = 60          -- suspend after 60 s idle
-    AUTO_RESUME      = TRUE
+    WAREHOUSE_SIZE      = 'XSMALL'
+    AUTO_SUSPEND        = 60
+    AUTO_RESUME         = TRUE
     INITIALLY_SUSPENDED = TRUE
-    COMMENT = 'Warehouse used by the loader role to COPY INTO raw tables';
+    COMMENT = 'COPY INTO and stage operations only';
 
 CREATE WAREHOUSE IF NOT EXISTS PIZZAOPS_TRANSFORM_WH
-    WAREHOUSE_SIZE   = 'XSMALL'
-    AUTO_SUSPEND     = 60
-    AUTO_RESUME      = TRUE
+    WAREHOUSE_SIZE      = 'XSMALL'
+    AUTO_SUSPEND        = 60
+    AUTO_RESUME         = TRUE
     INITIALLY_SUSPENDED = TRUE
-    COMMENT = 'Warehouse used by dbt / transformer role for all ELT transformations';
+    COMMENT = 'dbt builds and Stream/Task processing';
 
 CREATE WAREHOUSE IF NOT EXISTS PIZZAOPS_ANALYST_WH
-    WAREHOUSE_SIZE   = 'XSMALL'
-    AUTO_SUSPEND     = 60
-    AUTO_RESUME      = TRUE
+    WAREHOUSE_SIZE      = 'XSMALL'
+    AUTO_SUSPEND        = 60
+    AUTO_RESUME         = TRUE
     INITIALLY_SUSPENDED = TRUE
-    COMMENT = 'Warehouse used by analyst and finance_analyst roles for ad-hoc queries';
+    COMMENT = 'Analyst and finance_analyst ad-hoc queries';
 
 -- ── Database ───────────────────────────────────────────────
 CREATE DATABASE IF NOT EXISTS PIZZAOPS_DB

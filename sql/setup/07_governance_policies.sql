@@ -1,18 +1,18 @@
 -- =============================================================
--- PizzaOps Analytics Platform
--- Script 07: Governance — Masking, Row Access, Object Tags
--- Run as: ACCOUNTADMIN (policy creation and application)
+-- PizzaOps Analytics Platform — Script 07: Governance Policies
+-- Run as ACCOUNTADMIN.
 -- =============================================================
--- Three governance controls:
---   1. Dynamic Data Masking  — customer email is masked for all roles
---      except FR_PIZZAOPS_FINANCE_ANALYST.
---   2. Row Access Policy     — dim_store rows are filtered by region
---      so regional managers see only their own stores.
---   3. Object Tags           — PII columns tagged for discovery,
---      lineage and future automated governance.
--- Note: all customer data in this project is SYNTHETIC (Faker-generated).
---   The governance controls are implemented as they would be in production
---   to demonstrate the pattern — not because there is real PII here.
+-- Three controls: masking on customer email, row access on dim_store
+-- by region, and PII object tags.
+--
+-- All customer data here is synthetic (@example.com domain, Faker).
+-- These controls are in here because governance built after analysts
+-- already have access is governance with gaps. The habit is what matters.
+--
+-- Apply the ALTER TABLE statements at the bottom of this script AFTER
+-- dbt has run and created the mart tables — the policies exist as
+-- objects in Snowflake before the tables do, but you can only attach
+-- a policy to a column that exists.
 -- =============================================================
 
 USE ROLE ACCOUNTADMIN;

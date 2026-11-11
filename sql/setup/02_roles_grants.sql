@@ -1,12 +1,14 @@
 -- =============================================================
--- PizzaOps Analytics Platform
--- Script 02: RBAC — Roles and Grants
--- Run as: ACCOUNTADMIN (role creation) then SECURITYADMIN (grants)
+-- PizzaOps Analytics Platform — Script 02: RBAC
+-- Run as SECURITYADMIN (role creation + grants). SYSADMIN for warehouse grants.
 -- =============================================================
--- Two-layer RBAC pattern:
---   Access roles  → hold OBJECT-level privileges (e.g. SELECT on MARTS)
---   Functional roles → granted to access roles, assigned to users
--- This keeps human users out of ACCOUNTADMIN entirely.
+-- I always use the two-layer pattern: access roles hold object privileges,
+-- functional roles are what humans receive. The payoff is onboarding speed —
+-- a new analyst gets FR_PIZZAOPS_ANALYST in one line. No hunting through
+-- object-level grants to figure out what they can and can't see.
+-- Future grants (bottom of this script) are non-optional. Without them,
+-- every new dbt model lands invisible to analysts until someone remembers
+-- to run a GRANT. That "someone" is always you, at 11 PM, the day before a demo.
 -- =============================================================
 
 USE ROLE SECURITYADMIN;

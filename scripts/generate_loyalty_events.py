@@ -1,23 +1,23 @@
 """
-PizzaOps Analytics Platform
-scripts/generate_loyalty_events.py
+PizzaOps Analytics Platform — generate_loyalty_events.py
 
-Generates a synthetic loyalty-app event dataset and a store enrichment lookup.
+The Maven Analytics pizza dataset has one store and no customer data.
+Rather than fabricate data that looks real, this script generates a
+clearly-labelled synthetic layer: 10,000 loyalty app events using Faker,
+customer emails using the @example.com RFC 2606 reserved domain,
+and five fictional store locations.
 
-WHY SYNTHETIC DATA?
-The public Maven Analytics pizza dataset has one anonymous store and no customer
-records. Rather than stretch the real data dishonestly, we generate a clearly-labelled
-synthetic layer using Python's Faker library. This is a standard, defensible technique
-for portfolio and testing purposes — documented as synthetic in every file header,
-code comment and the project README.
+This is a standard technique for adding realistic pipeline complexity to a
+public dataset. It's documented as synthetic everywhere it appears — in this
+file, in every dbt model description, and in the README. The distinction
+matters: synthetic data you're honest about is a demonstration of good
+engineering judgement, not a shortcut.
 
-No real customer, company or personal data is created or used at any point.
+Outputs (written to ../data/):
+  loyalty_events.json    10,000 events: signup | points_earned | points_redeemed
+  store_enrichment.csv   5 stores with store_id, name, region
 
-OUTPUT FILES (written to ../data/):
-  loyalty_events.json     — 10,000 synthetic loyalty app events (JSON array)
-  store_enrichment.csv    — store_id + region + name for 5 simulated stores
-
-USAGE:
+Usage:
   pip install faker
   python scripts/generate_loyalty_events.py
 """

@@ -1,22 +1,20 @@
 """
-PizzaOps Analytics Platform
-scripts/load_to_snowflake.py
+PizzaOps Analytics Platform — load_to_snowflake.py
 
-Uploads all source files from data/ to the Snowflake internal stage
-@STG_PIZZAOPS_LANDING, then executes COPY INTO for each raw table.
+PUTs all source files from data/ to the Snowflake internal stage,
+then runs COPY INTO for each raw table.
 
-Requires:
-  pip install snowflake-connector-python python-dotenv
+The script is intentionally idempotent. Run it twice against the same files
+and you get the same row counts — Snowflake's load history tracks which
+files are already loaded. ON_ERROR = ABORT_STATEMENT means a bad file
+fails loudly here rather than silently dropping rows into the warehouse.
 
-Configuration:
-  Copy .env.example to .env and fill in your Snowflake credentials.
-  NEVER commit .env to git — it is in .gitignore.
+Configuration: copy .env.example to .env, fill in credentials.
+Never commit .env to git — it's in .gitignore.
 
 Usage:
+  pip install snowflake-connector-python python-dotenv
   python scripts/load_to_snowflake.py
-
-The script is idempotent: Snowflake's load history prevents duplicate rows
-if you run it more than once against the same set of files.
 """
 
 import os
