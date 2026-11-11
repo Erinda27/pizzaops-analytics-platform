@@ -1,0 +1,128 @@
+name: "dbt CI — PizzaOps"
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "dbt/**"
+      - ".github/workflows/dbt_ci.yml"
+  push:
+    branches: [main]
+    paths:
+      - "dbt/**"
+
+# Cancel any in-progress run for the same branch to save Snowflake credits
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dbt-build-and-test:
+    name: "dbt build + test"
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    env:
+      SNOWFLAKE_ACCOUNT:   ${{ secrets.SNOWFLAKE_ACCOUNT }}
+      SNOWFLAKE_USER:      ${{ secrets.SNOWFLAKE_USER }}
+      SNOWFLAKE_PASSWORD:  ${{ secrets.SNOWFLAKE_PASSWORD }}
+      # CI runs against an isolated schema so it never touches production marts
+      GITHUB_RUN_ID:       ${{ github.run_id }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dbt-snowflake
+        run: pip install dbt-snowflake==1.8.*
+
+      - name: Write dbt profiles.yml from secrets
+        # Writes the profiles file into the dbt directory (not committed to git)
+        run: |
+          mkdir -p ~/.dbt
+          cat > ~/.dbt/profiles.yml << 'EOF'
+          pizzaops:
+            target: ci
+            outputs:
+              ci:
+                type: snowflake
+                account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+                user:    "{{ env_var('SNOWFLAKE_USER') }}"
+                password: "{{ env_var('SNOWFLAKE_PASSWORD') }}"
+                role:     FR_PIZZAOPS_TRANSFORMER
+                database: PIZZAOPS_DB
+                warehouse: PIZZAOPS_TRANSFORM_WH
+                schema: "STAGING_CI_${{ github.run_id }}"
+                threads: 4
+                query_tag: "dbt_pizzaops_ci_${{ github.run_id }}"
+          EOF
+        shell: bash
+
+      - name: Install dbt packages
+        working-directory: dbt
+        run: dbt deps
+
+      - name: dbt compile (syntax check — no warehouse needed)
+        working-directory: dbt
+        run: dbt compile --profiles-dir ~/.dbt --target ci
+
+      - name: dbt build (models + tests in CI schema)
+        working-directory: dbt
+        run: |
+          dbt build \
+            --profiles-dir ~/.dbt \
+            --target ci \
+            --exclude "fct_daily_sales_snapshot"
+          # Dynamic Tables are excluded from CI because Snowflake requires
+          # ACCOUNTADMIN to create them in some trial account configurations.
+          # They are tested separately in the dev environment.
+
+      - name: dbt source freshness check
+        working-directory: dbt
+        # Allowed to fail in CI (sources may not have been refreshed today)
+        continue-on-error: true
+        run: |
+          dbt source freshness \
+            --profiles-dir ~/.dbt \
+            --target ci
+
+      - name: Upload dbt artefacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dbt-artifacts-${{ github.run_id }}
+          path: |
+            dbt/target/manifest.json
+            dbt/target/run_results.json
+          retention-days: 7
+
+      - name: Cleanup CI schema (always runs)
+        if: always()
+        working-directory: dbt
+        run: |
+          # Drop the ephemeral CI schema to keep the account tidy
+          python3 - << 'PYEOF'
+          import os, snowflake.connector
+          conn = snowflake.connector.connect(
+              account=os.environ["SNOWFLAKE_ACCOUNT"],
+              user=os.environ["SNOWFLAKE_USER"],
+              password=os.environ["SNOWFLAKE_PASSWORD"],
+              role="FR_PIZZAOPS_TRANSFORMER",
+              warehouse="PIZZAOPS_TRANSFORM_WH",
+          )
+          schema = f"STAGING_CI_{os.environ['GITHUB_RUN_ID']}"
+          conn.cursor().execute(f"DROP SCHEMA IF EXISTS PIZZAOPS_DB.{schema} CASCADE")
+          conn.close()
+          print(f"Dropped CI schema: {schema}")
+          PYEOF
+        env:
+          SNOWFLAKE_ACCOUNT:  ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER:     ${{ secrets.SNOWFLAKE_USER }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+          GITHUB_RUN_ID:      ${{ github.run_id }}

@@ -1,0 +1,45 @@
+name: 'pizzaops'
+version: '1.0.0'
+config-version: 2
+
+# Profile matches profiles.yml.example
+profile: 'pizzaops'
+
+model-paths:   ["models"]
+snapshot-paths: ["snapshots"]
+test-paths:    ["tests"]
+macro-paths:   ["macros"]
+target-path:   "target"
+clean-targets: ["target", "dbt_packages"]
+
+# ── Model configurations by layer ──────────────────────────
+models:
+  pizzaops:
+    staging:
+      +materialized: view          # staging models are cheap views — no storage cost
+      +schema: STAGING
+      +tags: ['staging']
+
+    intermediate:
+      +materialized: view
+      +schema: INTERMEDIATE
+      +tags: ['intermediate']
+
+    marts:
+      +materialized: table         # marts are physical tables for query performance
+      +schema: MARTS
+      +tags: ['marts']
+      +post-hook: "GRANT SELECT ON {{ this }} TO ROLE AR_PIZZAOPS_ANALYST_READ"
+
+# ── Snapshot configuration ─────────────────────────────────
+snapshots:
+  pizzaops:
+    +target_schema: MARTS
+    +strategy: check
+    +check_cols: all
+
+# ── Variables ──────────────────────────────────────────────
+vars:
+  # Override in CI to test on a small date range: dbt build --vars "{'min_date': '2015-01-01'}"
+  min_date: '2015-01-01'
+  max_date: '2015-12-31'

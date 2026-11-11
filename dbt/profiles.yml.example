@@ -1,0 +1,31 @@
+# Copy this file to ~/.dbt/profiles.yml and fill in your credentials.
+# NEVER commit a file containing real credentials to git.
+# Use environment variables (env_var) for all secrets.
+
+pizzaops:
+  target: dev
+  outputs:
+    dev:
+      type: snowflake
+      account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"       # e.g. xy12345.us-east-1
+      user:    "{{ env_var('SNOWFLAKE_USER') }}"
+      password: "{{ env_var('SNOWFLAKE_PASSWORD') }}"     # or use private_key_path
+      role:     FR_PIZZAOPS_TRANSFORMER
+      database: PIZZAOPS_DB
+      warehouse: PIZZAOPS_TRANSFORM_WH
+      schema:   STAGING                                    # dbt's default schema
+      threads:  4
+      client_session_keep_alive: false
+      query_tag: "dbt_pizzaops_dev"
+
+    ci:
+      type: snowflake
+      account:  "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+      user:     "{{ env_var('SNOWFLAKE_USER') }}"
+      password: "{{ env_var('SNOWFLAKE_PASSWORD') }}"
+      role:     FR_PIZZAOPS_TRANSFORMER
+      database: PIZZAOPS_DB
+      warehouse: PIZZAOPS_TRANSFORM_WH
+      schema:   "STAGING_CI_{{ env_var('GITHUB_RUN_ID', 'local') }}"
+      threads:  4
+      query_tag: "dbt_pizzaops_ci"

@@ -1,0 +1,155 @@
+version: 2
+
+models:
+
+  # ── dim_date ──────────────────────────────────────────────
+  - name: dim_date
+    description: >
+      Standard calendar dimension covering 2015-01-01 to 2015-12-31.
+      Grain: one row per calendar date.
+    columns:
+      - name: date_id
+        description: The calendar date (primary key).
+        tests: [not_null, unique]
+      - name: year_number
+        tests: [not_null]
+      - name: month_number
+        tests:
+          - not_null
+          - accepted_values:
+              values: [1,2,3,4,5,6,7,8,9,10,11,12]
+      - name: day_of_week
+        tests: [not_null]
+
+  # ── dim_product ───────────────────────────────────────────
+  - name: dim_product
+    description: >
+      Pizza SKU dimension — one row per pizza type + size combination.
+      Grain: one row per pizza_type_id + pizza_size.
+    columns:
+      - name: product_key
+        description: Surrogate key (hashed from pizza_type_id + pizza_size).
+        tests: [not_null, unique]
+      - name: pizza_type_id
+        tests: [not_null]
+      - name: pizza_size
+        tests:
+          - not_null
+          - accepted_values:
+              values: ['S', 'M', 'L', 'XL', 'XXL']
+      - name: unit_price_usd
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              min_value: 0
+              max_value: 50
+              inclusive: false
+      - name: category
+        tests:
+          - not_null
+          - accepted_values:
+              values: ['Classic', 'Chicken', 'Supreme', 'Veggie']
+
+  # ── dim_store ─────────────────────────────────────────────
+  - name: dim_store
+    description: >
+      Store dimension — one row per simulated restaurant location.
+      Note: synthetic data — these stores are fictional.
+    columns:
+      - name: store_key
+        tests: [not_null, unique]
+      - name: store_id
+        tests: [not_null, unique]
+      - name: store_region
+        tests:
+          - not_null
+          - accepted_values:
+              values: ['NORTH', 'SOUTH', 'EAST', 'WEST']
+
+  # ── dim_customer ──────────────────────────────────────────
+  - name: dim_customer
+    description: >
+      Customer dimension — one row per loyalty programme member (current state).
+      Grain: one row per customer_id.
+      IMPORTANT: all customer data is SYNTHETIC (Faker @example.com emails).
+      A masking policy must be applied to customer_email after first build —
+      see sql/setup/07_governance_policies.sql.
+    columns:
+      - name: customer_key
+        tests: [not_null, unique]
+      - name: customer_id
+        tests: [not_null, unique]
+      - name: customer_email
+        description: >
+          Synthetic email address. MUST have masking policy MP_MASK_CUSTOMER_EMAIL
+          applied before this table is accessible to analyst roles.
+        tests: [not_null]
+
+  # ── fct_order_lines ───────────────────────────────────────
+  - name: fct_order_lines
+    description: >
+      Core fact table — one row per pizza SKU per order line.
+      Grain: order_details_id (most granular transactional fact).
+      Do NOT aggregate to order-level here; use fct_daily_sales_snapshot for that.
+    columns:
+      - name: order_line_key
+        description: Surrogate key (hashed from order_details_id).
+        tests: [not_null, unique]
+      - name: order_id
+        tests: [not_null]
+      - name: order_details_id
+        tests: [not_null, unique]
+      - name: date_key
+        tests:
+          - not_null
+          - relationships:
+              to: ref('dim_date')
+              field: date_id
+      - name: product_key
+        tests:
+          - not_null
+          - relationships:
+              to: ref('dim_product')
+              field: product_key
+      - name: store_key
+        tests:
+          - not_null
+          - relationships:
+              to: ref('dim_store')
+              field: store_key
+      - name: quantity
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              min_value: 1
+              max_value: 100
+      - name: unit_price_usd
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              min_value: 0
+              max_value: 50
+              inclusive: false
+      - name: line_total_usd
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              min_value: 0
+              inclusive: false
+
+  # ── fct_daily_sales_snapshot ──────────────────────────────
+  - name: fct_daily_sales_snapshot
+    description: >
+      Aggregated daily sales fact — one row per store per date per pizza category.
+      Materialised as a Snowflake Dynamic Table (target_lag = 1 hour).
+      Grain: date_key + store_key + pizza_category.
+    columns:
+      - name: date_key
+        tests: [not_null]
+      - name: store_key
+        tests: [not_null]
+      - name: total_revenue_usd
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              min_value: 0
