@@ -3,11 +3,12 @@
 -- Do NOT mix with order-level aggregates here — that belongs in fct_daily_sales_snapshot.
 -- Foreign keys: date_id → dim_date, product_key → dim_product, store_key → dim_store.
 
+{# cluster_by=['order_date'] improves pruning on date-range queries #}
 {{
     config(
         materialized  = 'table',
         tags          = ['marts', 'fact'],
-        cluster_by    = ['order_date']   -- improves pruning on date-range queries
+        cluster_by    = ['order_date']
     )
 }}
 
