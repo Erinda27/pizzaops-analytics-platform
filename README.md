@@ -8,7 +8,7 @@ The domain is deliberate. Generic retail or flight datasets show that you can us
 
 ---
 
-## What's in here
+## Repository layout
 
 ```
 pizzaops-analytics-platform/
@@ -62,11 +62,11 @@ pizzaops-analytics-platform/
                                                   └──────────────┘
 ```
 
-**Why I keep RAW untouched:** when a transformation bug surfaces at 10 AM, you rebuild from raw in-place without touching the source system again. That's the entire value of ELT over ETL — and it only holds if raw is genuinely read-only.
+**Why RAW stays read-only:** when a transformation bug surfaces at 10 AM, you rebuild from raw in-place without touching the source system again. That's the entire value of ELT over ETL — and it only holds if raw is genuinely read-only.
 
 **Why staging models are views:** no storage cost, always reflects what's in raw. The moment a dataset reaches a size where staging views become a query bottleneck, you switch to incremental tables. For this dataset that's not a decision worth making.
 
-**Why a Dynamic Table for `fct_daily_sales_snapshot`:** it's a straight GROUP BY with no special-case logic. Declaring the result and setting `target_lag = 1 hour` is less code to maintain than scheduling a dbt job to do the same thing. I use Tasks where I need to control the exact merge logic; Dynamic Tables where I just need an aggregation kept fresh.
+**Why a Dynamic Table for `fct_daily_sales_snapshot`:** it's a straight GROUP BY with no special-case logic. Declaring the result and setting `target_lag = 1 hour` is less code to maintain than scheduling a dbt job to do the same thing. Tasks handle exact merge logic; Dynamic Tables handle aggregations that just need to stay current.
 
 ---
 
@@ -90,13 +90,13 @@ pizzaops-analytics-platform/
   dim_customer  — loyalty members, SCD2 history via dbt snapshot
 ```
 
-`fct_order_lines` is one row per pizza SKU per order — the most granular fact in the schema. I keep order-level aggregates out of it entirely; `fct_daily_sales_snapshot` exists specifically so analysts don't need to group the line-level fact themselves every time they build a revenue dashboard.
+`fct_order_lines` is one row per pizza SKU per order — the most granular fact in the schema. Order-level aggregates are kept out of it entirely; `fct_daily_sales_snapshot` exists specifically so analysts don't need to group the line-level fact themselves every time they build a revenue dashboard.
 
 ---
 
 ## Governance
 
-The project implements three controls. All are on synthetic data here, but wired up exactly as they would be in production — masking policies are only useful if they're applied before analysts get access, not retrofitted later.
+Three controls, all wired up exactly as they would be in production — masking policies are only useful if they're applied before analysts get access, not retrofitted later.
 
 **Two-layer RBAC.** Access roles hold object privileges; functional roles are granted to users. This seems like extra setup until you have 40 analysts and need to onboard 10 more — then it's the difference between one GRANT and forty.
 
@@ -172,11 +172,11 @@ Runs in roughly 8 minutes on an XSMALL warehouse.
 
 Every pull request to `main` runs `dbt compile` (syntax, free) then `dbt build` in an isolated `STAGING_CI_<run_id>` schema. The CI schema is dropped at the end of every run regardless of outcome. The pipeline blocks the merge if any test fails.
 
-Adding `--select state:modified+` to the CI build command (once you wire up dbt's state artefact) would limit it to changed models and their downstream dependencies — worth doing once the model count grows past 20 or so.
+Adding `--select state:modified+` to the CI build command (once the dbt state artefact is wired up) would limit it to changed models and their downstream dependencies — worth doing once the model count grows past 20 or so.
 
 ---
 
-## What I'd add next
+## Extensions
 
 **A BI layer.** `fct_daily_sales_snapshot` exists specifically to feed a dashboard. Connecting Power BI or a Streamlit app to it would close the loop from raw data to business question in a demo.
 
@@ -184,7 +184,7 @@ Adding `--select state:modified+` to the CI build command (once you wire up dbt'
 
 **dbt Cloud or Airflow for orchestration.** Snowflake Tasks are fine at two jobs. At ten, with dependencies and retry logic, you want a proper DAG tool. The interesting question isn't which one — it's how you handle the transition without breaking the existing pipeline.
 
-**Clustering keys — when the data earns it.** `fct_order_lines` has a `cluster_by` on `order_date` in the dbt config. At 48,000 rows it costs credits for no benefit — I'd remove it in a real trial environment and add it back when Query Profile shows micro-partition pruning actually matters.
+**Clustering keys — when the data earns it.** `fct_order_lines` has a `cluster_by` on `order_date` in the dbt config. At 48,000 rows it costs credits for no benefit. Add it back when Query Profile shows micro-partition pruning actually matters.
 
 ---
 
