@@ -1,6 +1,8 @@
 # PizzaOps Analytics Platform
 
-[![dbt CI](https://github.com/Erinda27/pizzaops-analytics-platform/actions/workflows/dbt_ci.yml/badge.svg)](https://github.com/Erinda27/pizzaops-analytics-platform/actions/workflows/dbt_ci.yml)
+[![dbt compile](https://github.com/Erinda27/pizzaops-analytics-platform/actions/workflows/dbt_compile.yml/badge.svg)](https://github.com/Erinda27/pizzaops-analytics-platform/actions/workflows/dbt_compile.yml)
+[![dbt build + test](https://github.com/Erinda27/pizzaops-analytics-platform/actions/workflows/dbt_ci.yml/badge.svg)](https://github.com/Erinda27/pizzaops-analytics-platform/actions/workflows/dbt_ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 A production-pattern Snowflake ELT pipeline built on a public pizza restaurant dataset. It models multi-site order transactions and a synthetic loyalty programme into a governed Kimball star schema — with dbt, Streams and Tasks, a Dynamic Table, two-layer RBAC, data masking, and a GitHub Actions CI pipeline that blocks bad merges.
 

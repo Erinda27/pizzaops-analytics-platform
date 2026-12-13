@@ -1,0 +1,58 @@
+name: "dbt compile"
+
+# Validates SQL syntax and model graph on every push/PR — no Snowflake account needed.
+# The full dbt build + test run lives in dbt_ci.yml and requires Snowflake secrets.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dbt-compile:
+    name: "dbt compile (syntax check)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dbt-snowflake
+        run: pip install dbt-snowflake==1.8.*
+
+      - name: Write compile-only profiles.yml (no credentials)
+        run: |
+          mkdir -p ~/.dbt
+          cat > ~/.dbt/profiles.yml << 'EOF'
+          pizzaops:
+            target: compile
+            outputs:
+              compile:
+                type: snowflake
+                account: "placeholder"
+                user: "placeholder"
+                password: "placeholder"
+                role: "PLACEHOLDER"
+                database: PIZZAOPS_DB
+                warehouse: PLACEHOLDER_WH
+                schema: COMPILE_CHECK
+                threads: 4
+          EOF
+
+      - name: Install dbt packages
+        working-directory: dbt
+        run: dbt deps
+
+      - name: dbt compile — validate SQL syntax and model graph
+        working-directory: dbt
+        run: dbt compile --profiles-dir ~/.dbt --target compile
