@@ -172,6 +172,16 @@ Runs in roughly 8 minutes on an XSMALL warehouse.
 
 Every pull request to `main` runs `dbt compile` (syntax, free) then `dbt build` in an isolated `STAGING_CI_<run_id>` schema. The CI schema is dropped at the end of every run regardless of outcome. The pipeline blocks the merge if any test fails.
 
+**To activate the CI badge on your fork:** add three repository secrets in GitHub → Settings → Secrets → Actions:
+
+| Secret | Value |
+|---|---|
+| `SNOWFLAKE_ACCOUNT` | Your Snowflake account identifier (e.g. `xy12345.eu-west-1`) |
+| `SNOWFLAKE_USER` | A Snowflake user with `AR_PIZZAOPS_RAW_LOADER` role |
+| `SNOWFLAKE_PASSWORD` | That user's password |
+
+The CI role creates and drops its own `STAGING_CI_<run_id>` schema; it never touches the production marts.
+
 Adding `--select state:modified+` to the CI build command (once the dbt state artefact is wired up) would limit it to changed models and their downstream dependencies — worth doing once the model count grows past 20 or so.
 
 ---
