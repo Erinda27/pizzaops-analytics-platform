@@ -53,6 +53,8 @@ jobs:
         working-directory: dbt
         run: dbt deps
 
-      - name: dbt compile — validate SQL syntax and model graph
+      - name: dbt parse — validate project structure and Jinja (no warehouse connection)
+        # dbt parse reads all YAML, SQL and Jinja without connecting to Snowflake.
+        # It validates model references, source definitions, and schema files.
         working-directory: dbt
-        run: dbt compile --profiles-dir ~/.dbt --target compile
+        run: dbt parse --profiles-dir ~/.dbt --target compile
